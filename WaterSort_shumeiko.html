@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Water Sort Game</title>
+    <!-- Підключаємо Tailwind CSS для стилізації --><script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Додаємо плавний перехід для появи вікна повідомлення */
+        #message-box {
+            transition: opacity 0.3s ease-in-out, transform 0.3s ease-in-out;
+        }
+        .message-hidden {
+            opacity: 0;
+            transform: scale(0.9) translateY(-20px);
+            pointer-events: none;
+        }
+        .message-visible {
+            opacity: 1;
+            transform: scale(1) translateY(0);
+        }
+    </style>
+</head>
+<body class="bg-gray-100 flex flex-col items-center justify-center min-h-screen font-sans p-4">
+
+    <h1 class="text-3xl font-bold mb-4 text-gray-800">Water Sort</h1>
+
+    <!-- Контейнер для центрування канвасу та вікна повідомлення --><div class="relative">
+        <!-- Вікно для повідомлень (замість alert) --><div id="message-box" class="message-hidden absolute inset-0 bg-white/80 backdrop-blur-sm flex items-center justify-center rounded-lg z-20">
+            <span id="message-text" class="text-2xl font-bold text-blue-600"></span>
+        </div>
+    
+        <!-- Канвас, на якому буде малюватися гра --><canvas id="gameCanvas" width="600" height="350" class="bg-white rounded-lg shadow-md cursor-pointer"></canvas>
+    </div>
+
+    <button id="resetButton" class="mt-6 px-6 py-2 bg-blue-500 text-white rounded-lg shadow-md hover:bg-blue-600 transition duration-300 transform hover:scale-105">
+        Нова гра
+    </button>
+
+    <script>
+        // --- Отримання елементів DOM ---
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const resetButton = document.getElementById('resetButton');
+        const messageBox = document.getElementById('message-box');
+        const messageText = document.getElementById('message-text');
+
+        // --- Константи Гри ---
+        const TUBE_CAPACITY = 4;        // Макс. шарів у пробірці
+        const NUM_TUBES = 5;            // К-сть пробірок (3 повні, 2 порожні)
+        const NUM_COLORS = 3;           // К-сть кольорів
+        const UNITS_PER_COLOR = 4;      // К-сть "одиниць" кожного кольору
+        
+        // --- Константи Відмальовки (Збільшені для кращого візуалу) ---
+        const TUBE_WIDTH = 60;
+        const TUBE_HEIGHT = 200;
+        const LAYER_HEIGHT = TUBE_HEIGHT / TUBE_CAPACITY; // Висота шару рідини
+        const TUBE_SPACING = 40;
+        const totalTubesWidth = NUM_TUBES * TUBE_WIDTH + (NUM_TUBES - 1) * TUBE_SPACING;
+        const TUBE_X_START = (canvas.width - totalTubesWidth) / 2;
+        const TUBE_Y_OFFSET = 75; // Відступ зверху для пробірок
+
+        const TUBE_LINE_WIDTH = 2;
+        const SELECTED_LINE_WIDTH = 4;
+        const SELECTED_COLOR = '#FFD700'; // Gold
+        const DEFAULT_COLOR = '#888'; // Grey
+
+        const SELECTED_LIFT_AMOUNT = 20; // На скільки пікселів піднімається обрана пробірка
+
+        // --- Константи Анімації ---
+        const LIFT_ANIM_DURATION = 150; // Тривалість анімації підйому/опускання в мс
+
+        // --- Ігровий Стан ---
+        let tubes = [];                 // Головний масив стану: [ [...], [...], [...] ]
+        let selectedTubeIndex = null;   // Індекс обраної пробірки
+        let unselectedTubeIndex = null; // Індекс пробірки, з якої зняли вибір (для анімації опускання)
+        let masterColors = [
+            '#FF0000', // Red
+            '#0000FF', // Blue
+            '#00FF00', // Green
+            '#FFD700', // Gold (замість Yellow, щоб відрізнявся від золотої обводки)
+            '#FF69B4', // HotPink
+            '#4169E1', // RoyalBlue
+            '#8B008B', // DarkMagenta
+            '#008080', // Teal
+        ];
+        let currentLevelColors = [];
+        let animationFrameId = null;    // ID поточного кадру анімації
+        let lastSelectionTime = 0;      // Час вибору пробірки
+        let lastUnselectionTime = 0;    // Час зняття вибору
+
+        // --- Функції Допоміжні ---
+
+        /**
+         * Перемішує масив (алгоритм Фішера-Йетса)
+         */
+        function shuffleArray(array) {
+            for (let i = array.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [array[i], array[j]] = [array[j], array[i]];
+            }
+        }
+
+        /**
+         * Отримує верхній колір з пробірки
+         * @param {Array} tube
+         * @returns {string|null} Колір або null, якщо пробірка порожня
+         */
+        function getTopColor(tube) {
+            return tube.length > 0 ? tube[tube.length - 1] : null;
+        }
+
+        // --- Основні Функції Гри ---
+
+        /**
+         * Починає новий рівень
+         */
+        function startNewLevel() {
+            if (animationFrameId) {
+                cancelAnimationFrame(animationFrameId);
+                animationFrameId = null;
+            }
+            
+            hideMessage();
+            selectedTubeIndex = null;
+            unselectedTubeIndex = null;
+            tubes = [];
+            
+            // 1. Обираємо 3 випадкові кольори для рівня
+            let shuffledColors = [...masterColors];
+            shuffleArray(shuffledColors);
+            currentLevelColors = shuffledColors.slice(0, NUM_COLORS);
+
+            // 2. Створюємо "пул" з 12 шарів (по 4 кожного кольору)
+            let liquidPool = [];
+            for (const color of currentLevelColors) {
+                for (let i = 0; i < UNITS_PER_COLOR; i++) {
+                    liquidPool.push(color);
+                }
+            }
+            
+            // 3. Перемішуємо цей пул
+            shuffleArray(liquidPool);
+
+            // 4. Заповнюємо перші 3 пробірки з пулу
+            for (let i = 0; i < NUM_COLORS; i++) {
+                let tube = [];
+                for (let j = 0; j < TUBE_CAPACITY; j++) {
+                    tube.push(liquidPool.pop());
+                }
+                tubes.push(tube);
+            }
+
+            // 5. Додаємо решту (NUM_TUBES - NUM_COLORS = 2) порожніх пробірок
+            while (tubes.length < NUM_TUBES) {
+                tubes.push([]);
+            }
+
+            // 6. Запускаємо відмальовку (один раз, анімація не потрібна)
+            drawGame();
+        }
+
+        /**
+         * Відмальовує одну пробірку
+         * @param {number} x - X координата лівого краю пробірки
+         * @param {number} yOffset - Y координата для верхньої частини пробірки (з урахуванням підйому)
+         * @param {Array} tube - Масив шарів рідини в пробірці
+         * @param {boolean} isSelected - Чи обрана пробірка
+         */
+        function drawTube(x, yOffset, tube, isSelected) {
+            ctx.save(); // Зберігаємо поточний стан контексту
+            
+            // Визначаємо колір обводки
+            ctx.strokeStyle = isSelected ? SELECTED_COLOR : DEFAULT_COLOR;
+            ctx.lineWidth = isSelected ? SELECTED_LINE_WIDTH : TUBE_LINE_WIDTH;
+
+            // Малюємо контур пробірки
+            ctx.strokeRect(x, yOffset, TUBE_WIDTH, TUBE_HEIGHT);
+
+            // --- Малюємо Рідину ---
+            for (let j = 0; j < tube.length; j++) {
+                ctx.fillStyle = tube[j];
+                // Y координата верхньої частини поточного шару
+                const layerY = yOffset + TUBE_HEIGHT - (j + 1) * LAYER_HEIGHT;
+                ctx.fillRect(x, layerY, TUBE_WIDTH, LAYER_HEIGHT);
+            }
+            ctx.restore(); // Відновлюємо попередній стан контексту
+        }
+
+
+        /**
+         * Головна функція відмальовки
+         */
+        function drawGame() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            for (let i = 0; i < NUM_TUBES; i++) {
+                const tube = tubes[i];
+                const x = TUBE_X_START + i * (TUBE_WIDTH + TUBE_SPACING);
+                
+                let currentTubeYOffset = TUBE_Y_OFFSET; // Базова Y координата
+
+                // Анімація підйому обраної пробірки
+                if (i === selectedTubeIndex) {
+                    const elapsed = Math.min(Date.now() - lastSelectionTime, LIFT_ANIM_DURATION);
+                    const progress = elapsed / LIFT_ANIM_DURATION;
+                    // Ease-out quad для плавного підняття
+                    currentTubeYOffset -= SELECTED_LIFT_AMOUNT * (1 - (1 - progress) * (1 - progress));
+                } 
+                // Анімація опускання пробірки, з якої зняли вибір
+                else if (i === unselectedTubeIndex) {
+                    const elapsed = Math.min(Date.now() - lastUnselectionTime, LIFT_ANIM_DURATION);
+                    const progress = elapsed / LIFT_ANIM_DURATION;
+                    
+                    // Опускаємо від піднятого стану (1 - progress)
+                    currentTubeYOffset -= SELECTED_LIFT_AMOUNT * (1 - progress); 
+
+                    if (progress === 1) {
+                        unselectedTubeIndex = null; // Завершити анімацію опускання
+                    }
+                }
+
+                drawTube(x, currentTubeYOffset, tube, i === selectedTubeIndex);
+            }
+            
+            // Якщо є обрана або опускається пробірка, продовжуємо цикл анімації
+            if (selectedTubeIndex !== null || unselectedTubeIndex !== null) {
+                animationFrameId = requestAnimationFrame(drawGame);
+            } else {
+                // Інакше зупиняємо цикл анімації
+                cancelAnimationFrame(animationFrameId);
+                animationFrameId = null;
+            }
+        }
+
+        /**
+         * Обробляє клік по канвасу
+         */
+        function handleClick(e) {
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+
+            const clickedTubeIndex = getClickedTube(x, y);
+
+            if (clickedTubeIndex === -1) {
+                // Клікнули повз пробірку, скидаємо вибір
+                if (selectedTubeIndex !== null) {
+                    unselectedTubeIndex = selectedTubeIndex; // Запам'ятовуємо, що опускати
+                    lastUnselectionTime = Date.now();
+                }
+                selectedTubeIndex = null;
+            } else {
+                if (selectedTubeIndex === null) {
+                    // Це перший клік - обираємо пробірку-джерело
+                    // Не можна обрати порожню пробірку як джерело
+                    if (tubes[clickedTubeIndex].length > 0) {
+                        selectedTubeIndex = clickedTubeIndex;
+                        lastSelectionTime = Date.now(); // Запам'ятовуємо час вибору
+                        unselectedTubeIndex = null; // Зупиняємо анімацію опускання, якщо вона була
+                    }
+                } else {
+                    // Це другий клік - обираємо пробірку-призначення
+                    if (selectedTubeIndex === clickedTubeIndex) {
+                        // Клікнули по тій же пробірці - скасовуємо вибір
+                        unselectedTubeIndex = selectedTubeIndex; // Запам'ятовуємо, що опускати
+                        lastUnselectionTime = Date.now();
+                        selectedTubeIndex = null;
+                    } else {
+                        // Намагаємося перелити
+                        const pourResult = tryPour(selectedTubeIndex, clickedTubeIndex);
+                        if (pourResult.success) {
+                            // Застосовуємо зміни одразу, без анімації
+                            tubes[pourResult.sourceIdx] = tubes[pourResult.sourceIdx].slice(0, tubes[pourResult.sourceIdx].length - pourResult.liquid.length);
+                            tubes[pourResult.destIdx].push(...pourResult.liquid);
+                            checkWin(); // Перевіряємо перемогу після ходу
+                        }
+                        
+                        unselectedTubeIndex = selectedTubeIndex; // Запам'ятовуємо, що опускати
+                        lastUnselectionTime = Date.now();
+                        selectedTubeIndex = null; // Скидаємо вибір після спроби ходу
+                    }
+                }
+            }
+
+            // Запускаємо цикл відмальовки, якщо він не запущений
+            if (!animationFrameId) {
+                animationFrameId = requestAnimationFrame(drawGame);
+            }
+        }
+
+        /**
+         * Визначає, по якій пробірці клікнули
+         * @returns {number} Індекс пробірки або -1, якщо клік повз
+         */
+        function getClickedTube(x, y) {
+            for (let i = 0; i < NUM_TUBES; i++) {
+                const tubeX = TUBE_X_START + i * (TUBE_WIDTH + TUBE_SPACING);
+                
+                let currentTubeYOffset = TUBE_Y_OFFSET;
+                if(i === selectedTubeIndex) {
+                    // Якщо пробірка обрана, вона піднята
+                    currentTubeYOffset = TUBE_Y_OFFSET - SELECTED_LIFT_AMOUNT;
+                } else if (i === unselectedTubeIndex) {
+                    // Якщо пробірка опускається, її hitbox ще може бути піднятим
+                    const elapsed = Math.min(Date.now() - lastUnselectionTime, LIFT_ANIM_DURATION);
+                    const progress = elapsed / LIFT_ANIM_DURATION;
+                    currentTubeYOffset -= SELECTED_LIFT_AMOUNT * (1 - progress);
+                }
+
+                if (
+                    x >= tubeX && x <= tubeX + TUBE_WIDTH &&
+                    y >= currentTubeYOffset && y <= currentTubeYOffset + TUBE_HEIGHT
+                ) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        /**
+         * Логіка переливання
+         * @param {number} sourceIdx - Індекс пробірки-джерела
+         * @param {number} destIdx - Індекс пробірки-призначення
+         * @returns {{success: boolean, liquid: Array, sourceIdx: number, destIdx: number}} Об'єкт з результатом, рідиною, що переливається, та індексами
+         */
+        function tryPour(sourceIdx, destIdx) {
+            const sourceTube = tubes[sourceIdx];
+            const destTube = tubes[destIdx];
+
+            // --- Перевірки на валідність ---
+            if (sourceTube.length === 0) return { success: false, liquid: [], sourceIdx, destIdx }; // Джерело порожнє
+            if (destTube.length === TUBE_CAPACITY) return { success: false, liquid: [], sourceIdx, destIdx }; // Призначення заповнене
+
+            const topSourceColor = getTopColor(sourceTube);
+            const topDestColor = getTopColor(destTube);
+
+            // Призначення не порожнє І верхній колір не збігається
+            if (destTube.length > 0 && topDestColor !== topSourceColor) {
+                return { success: false, liquid: [], sourceIdx, destIdx };
+            }
+
+            // --- Якщо перевірки пройдені, визначаємо що переливати ---
+
+            // 1. Знаходимо весь "блок" верхнього кольору в джерелі
+            let blockToMove = [];
+            for (let i = sourceTube.length - 1; i >= 0; i--) {
+                if (sourceTube[i] === topSourceColor) {
+                    blockToMove.unshift(sourceTube[i]); // Додаємо на початок, щоб зберегти порядок
+                } else {
+                    break; // Колір змінився
+                }
+            }
+            
+            // 2. Визначаємо, скільки можемо перелити
+            const spaceAvailable = TUBE_CAPACITY - destTube.length;
+            let numToPour = Math.min(blockToMove.length, spaceAvailable);
+
+            // Повертаємо успішний результат та рідину для переливання
+            return { success: true, liquid: blockToMove.slice(0, numToPour), sourceIdx, destIdx };
+        }
+
+        /**
+         * Перевіряє умову перемоги
+         */
+        function checkWin() {
+            let fullSolvedTubes = 0; // Лічильник повністю зібраних пробірок
+
+            for (const tube of tubes) {
+                if (tube.length === TUBE_CAPACITY) {
+                    // Ця пробірка повна, перевіряємо, чи один в ній колір
+                    const firstColor = tube[0];
+                    if (tube.every(color => color === firstColor)) {
+                        fullSolvedTubes++;
+                    }
+                }
+            }
+
+            // Перемога, якщо у нас 3 "вирішені" (повні) пробірки
+            if (fullSolvedTubes === NUM_COLORS) {
+                showMessage("Перемога! Новий рівень...");
+                setTimeout(startNewLevel, 2000);
+            }
+        }
+
+        /**
+         * Показує повідомлення
+         */
+        function showMessage(text) {
+            messageText.innerText = text;
+            messageBox.classList.remove('message-hidden');
+            messageBox.classList.add('message-visible');
+        }
+
+        /**
+         * Ховає повідомлення
+         */
+        function hideMessage() {
+            messageBox.classList.add('message-hidden');
+            messageBox.classList.remove('message-visible');
+        }
+
+        // --- Запуск Гри ---
+        window.addEventListener('load', startNewLevel);
+        canvas.addEventListener('click', handleClick);
+        resetButton.addEventListener('click', startNewLevel);
+
+    </script>
+</body>
+</html>
+
